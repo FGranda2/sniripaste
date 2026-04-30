@@ -1,0 +1,26 @@
+[package]
+name = "sniripaste-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sniripaste CLI: thin client that talks to sniripaste-daemon over a Unix socket."
+
+[[bin]]
+name = "sniripaste"
+path = "src/main.rs"
+
+[lints.rust]
+warnings = "deny"
+
+[dependencies]
+sniripaste-core = { path = "../sniripaste-core" }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

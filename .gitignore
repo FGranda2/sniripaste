@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+Cargo.lock.bak
+.direnv/
+.env
+CLAUDE.md
+tasks/
+docs/
+.claude/
