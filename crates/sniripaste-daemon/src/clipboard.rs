@@ -14,7 +14,10 @@
 
 use image::RgbaImage;
 use sniripaste_core::IpcError;
+use std::process::Stdio;
+use std::sync::Arc;
 use thiserror::Error;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 /// Preferred MIME types in order. The first one the clipboard
@@ -53,6 +56,16 @@ pub enum ClipboardError {
         #[source]
         source: image::ImageError,
     },
+
+    /// PNG encoding (write path) failed before we could hand bytes to
+    /// `wl-copy`.
+    #[error("could not encode image to PNG: {0}")]
+    Encode(#[source] image::ImageError),
+
+    /// `wl-copy` accepted bytes but exited non-zero, or its stdin pipe
+    /// closed early.
+    #[error("wl-copy failed: {0}")]
+    CopyFailed(String),
 }
 
 impl From<ClipboardError> for IpcError {
@@ -123,6 +136,66 @@ pub async fn read_clipboard_image_with_program(program: &str) -> Result<RgbaImag
         source: e,
     })?;
     Ok(dyn_img.to_rgba8())
+}
+
+/// Encode `image` as PNG and hand it to the Wayland clipboard via
+/// `wl-copy`. `wl-copy` self-detaches as the persistent selection
+/// holder until cleared or replaced — the daemon does **not** stay
+/// on the hook for the selection.
+pub async fn write_clipboard_image(image: Arc<RgbaImage>) -> Result<(), ClipboardError> {
+    write_clipboard_image_with_program(image, "wl-copy").await
+}
+
+async fn write_clipboard_image_with_program(
+    image: Arc<RgbaImage>,
+    program: &str,
+) -> Result<(), ClipboardError> {
+    // Encode on the blocking pool — PNG compression is CPU-bound.
+    let png_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, image::ImageError> {
+        let mut buf: Vec<u8> = Vec::new();
+        image.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)?;
+        Ok(buf)
+    })
+    .await
+    .map_err(|e| ClipboardError::CopyFailed(format!("encode join: {e}")))?
+    .map_err(ClipboardError::Encode)?;
+
+    let mut child = Command::new(program)
+        .args(["--type", "image/png"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(ClipboardError::Launch)?;
+
+    {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ClipboardError::CopyFailed("wl-copy stdin unavailable".into()))?;
+        stdin
+            .write_all(&png_bytes)
+            .await
+            .map_err(|e| ClipboardError::CopyFailed(format!("write stdin: {e}")))?;
+        stdin
+            .shutdown()
+            .await
+            .map_err(|e| ClipboardError::CopyFailed(format!("close stdin: {e}")))?;
+    }
+
+    let out = child
+        .wait_with_output()
+        .await
+        .map_err(|e| ClipboardError::CopyFailed(format!("wait: {e}")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(ClipboardError::CopyFailed(if stderr.is_empty() {
+            format!("exit code {:?}", out.status.code())
+        } else {
+            stderr
+        }));
+    }
+    Ok(())
 }
 
 /// Pick the most desirable image MIME type from a list of advertised
@@ -210,6 +283,30 @@ mod tests {
             .await
             .expect_err("should fail");
         assert!(matches!(err, ClipboardError::Launch(_)));
+    }
+
+    #[tokio::test]
+    async fn write_path_missing_program_is_launch_error() {
+        let img = Arc::new(RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255])));
+        let err = write_clipboard_image_with_program(img, "definitely-not-a-real-binary-xyz")
+            .await
+            .expect_err("should fail");
+        assert!(matches!(err, ClipboardError::Launch(_)));
+    }
+
+    #[tokio::test]
+    async fn write_path_nonzero_exit_is_copy_failed() {
+        // `false` exits 1 immediately. With `Stdio::piped()` we still
+        // have to handle the stdin gracefully — `false` closes its
+        // input fd as it exits, and our helper must surface a
+        // `CopyFailed` rather than a generic stdin error. We accept
+        // either CopyFailed variant since `false` racing against our
+        // write is implementation-defined.
+        let img = Arc::new(RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255])));
+        let err = write_clipboard_image_with_program(img, "false")
+            .await
+            .expect_err("should fail");
+        assert!(matches!(err, ClipboardError::CopyFailed(_)));
     }
 
     #[tokio::test]

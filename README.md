@@ -16,6 +16,7 @@ Reference a diagram while writing code. Compare two designs side-by-side. Keep a
 - **Clipboard pin** — pin whatever image is on your clipboard.
 - **Multi-pin** — as many floating windows as you want, each independently closeable.
 - **Stays out of the way** — pins live in Niri's floating layer.
+- **Keyboard actions on a focused pin** — copy to clipboard, save to disk, rotate, flip.
 - **Zero-config daemon** — auto-spawns on first use, or run it as a systemd user service.
 
 ## Usage
@@ -28,12 +29,37 @@ sniripaste close <id>    # close one pin
 sniripaste close-all     # close every pin
 ```
 
+### Keyboard shortcuts (focused pin window)
+
+| Key       | Action                                  |
+| --------- | --------------------------------------- |
+| `Ctrl+C`  | Copy the pin's pixels to the clipboard  |
+| `Ctrl+S`  | Save as PNG to the configured directory |
+| `]` / `[` | Rotate 90° clockwise / counter-clockwise|
+| `H` / `V` | Flip horizontal / vertical              |
+
+Copy and save trigger a desktop notification via `notify-send`; rotate/flip
+update the window in place. Edits stack — rotating then flipping operates on
+the latest pixels, not the original capture.
+
+### Configuration
+
+Optional. Drop a TOML file at `~/.config/sniripaste/config.toml`:
+
+```toml
+save_dir = "~/Pictures/sniripaste"
+filename_template = "sniripaste-{timestamp}.png"
+```
+
+Both fields are optional; missing fields fall back to the defaults shown.
+The `{timestamp}` token expands to local time as `YYYYMMDD-HHMMSS`.
+
 ## Install
 
-Requires Rust stable, an active Niri session, and `slurp` + `wl-clipboard`.
+Requires Rust stable, an active Niri session, and `slurp` + `wl-clipboard`. `libnotify` (for `notify-send`) is optional but recommended — without it, copy/save still work but produce no desktop toast.
 
 ```fish
-sudo pacman -S slurp wl-clipboard
+sudo pacman -S slurp wl-clipboard libnotify
 cargo build --workspace --release
 install -Dm755 target/release/sniripaste        ~/.local/bin/sniripaste
 install -Dm755 target/release/sniripaste-daemon ~/.local/bin/sniripaste-daemon

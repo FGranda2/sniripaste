@@ -21,12 +21,17 @@ use std::sync::Arc;
 mod app;
 mod capture;
 mod clipboard;
+mod config;
 mod handlers;
+mod image_ops;
+mod notify;
 mod region_select;
 mod registry;
+mod save;
 mod server;
 
 use crate::app::App;
+use crate::config::Config;
 use crate::registry::PinRegistry;
 
 fn main() -> Result<()> {
@@ -39,13 +44,19 @@ fn main() -> Result<()> {
     };
 
     let registry = Arc::new(PinRegistry::new());
+    let config = Arc::new(Config::load().context("load user config")?);
+    tracing::info!(
+        save_dir = %config.save_dir.display(),
+        template = %config.filename_template,
+        "config loaded",
+    );
     let (app_tx, app_rx) = tokio::sync::mpsc::unbounded_channel::<app::AppEvent>();
 
-    let config = handlers::HandlerConfig {
+    let handler_config = handlers::HandlerConfig {
         save_dir: std::env::var_os("SNIRIPASTE_SAVE_DIR").map(PathBuf::from),
         app_tx: Some(app_tx),
     };
-    if let Some(dir) = &config.save_dir {
+    if let Some(dir) = &handler_config.save_dir {
         tracing::info!(dir = %dir.display(), "debug PNG dump enabled");
     }
 
@@ -68,9 +79,11 @@ fn main() -> Result<()> {
                     return;
                 }
             };
-            if let Err(e) =
-                runtime.block_on(server::serve(socket_path_for_io, config, registry_for_io))
-            {
+            if let Err(e) = runtime.block_on(server::serve(
+                socket_path_for_io,
+                handler_config,
+                registry_for_io,
+            )) {
                 tracing::error!(error = %e, "ipc server exited");
             }
         })
@@ -81,8 +94,9 @@ fn main() -> Result<()> {
     // thread until the application exits.
     app::install_ipc_receiver(app_rx);
     let registry_for_boot = Arc::clone(&registry);
+    let config_for_boot = Arc::clone(&config);
     iced::daemon(
-        move || App::new(Arc::clone(&registry_for_boot)),
+        move || App::new(Arc::clone(&registry_for_boot), Arc::clone(&config_for_boot)),
         App::update,
         App::view,
     )

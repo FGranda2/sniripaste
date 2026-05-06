@@ -15,13 +15,18 @@
 //! - Pin pixels are read from the shared [`PinRegistry`] on demand —
 //!   the registry is the source of truth for both threads.
 
+use crate::config::Config;
+use crate::image_ops;
+use crate::notify::{self, Urgency};
 use crate::registry::PinRegistry;
+use crate::{clipboard, save};
 use iced::futures::SinkExt;
 use iced::theme;
 use iced::widget::image::Handle;
 use iced::widget::{container, image as image_widget};
-use iced::{event, window};
+use iced::{event, keyboard, window};
 use iced::{Color, Element, Event, Length, Size, Subscription, Task, Theme};
+use image::RgbaImage;
 use sniripaste_core::PinId;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -38,6 +43,24 @@ pub enum AppEvent {
     CloseAllPins,
 }
 
+/// Keyboard-driven actions a focused pin window can fire.
+#[derive(Debug, Clone, Copy)]
+pub enum PinAction {
+    /// `Ctrl+C` — encode the current pixels and hand them to `wl-copy`.
+    Copy,
+    /// `Ctrl+S` — write the current pixels as a PNG to the configured
+    /// save directory.
+    Save,
+    /// `]` — rotate 90° clockwise.
+    RotateRight,
+    /// `[` — rotate 90° counter-clockwise.
+    RotateLeft,
+    /// `H` — mirror horizontally.
+    FlipH,
+    /// `V` — mirror vertically.
+    FlipV,
+}
+
 /// Internal message type for the iced runtime.
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -52,6 +75,15 @@ pub enum Message {
         id: window::Id,
         size: Size,
     },
+    /// User pressed a shortcut while a pin window held keyboard focus.
+    Action {
+        window_id: window::Id,
+        action: PinAction,
+    },
+    /// Sentinel returned by every spawned async action (copy / save).
+    /// The async work runs the notify-send call itself; this message
+    /// only exists to satisfy `Task::perform`'s mapper requirement.
+    AsyncDone,
 }
 
 /// Wayland `app-id` set on every pin window. The Niri floating-window
@@ -88,6 +120,7 @@ struct WindowState {
 
 pub struct App {
     registry: Arc<PinRegistry>,
+    config: Arc<Config>,
     pin_to_window: HashMap<PinId, window::Id>,
     window_to_pin: HashMap<window::Id, PinId>,
     windows: HashMap<window::Id, WindowState>,
@@ -102,10 +135,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(registry: Arc<PinRegistry>) -> (Self, Task<Message>) {
+    pub fn new(registry: Arc<PinRegistry>, config: Arc<Config>) -> (Self, Task<Message>) {
         (
             Self {
                 registry,
+                config,
                 pin_to_window: HashMap::new(),
                 window_to_pin: HashMap::new(),
                 windows: HashMap::new(),
@@ -173,7 +207,129 @@ impl App {
                 Task::none()
             }
             Message::Resized { id, size } => self.on_resized(id, size),
+            Message::Action { window_id, action } => self.on_action(window_id, action),
+            Message::AsyncDone => Task::none(),
         }
+    }
+
+    /// Resolve a keyboard action against the focused pin, dispatch to
+    /// the right helper. Unknown windows (or windows whose pin has been
+    /// closed) are silently ignored — the user pressed a key against
+    /// nothing actionable.
+    fn on_action(&mut self, window_id: window::Id, action: PinAction) -> Task<Message> {
+        let pin_id = match self.window_to_pin.get(&window_id) {
+            Some(id) => *id,
+            None => return Task::none(),
+        };
+        match action {
+            PinAction::Copy => self.spawn_copy(pin_id),
+            PinAction::Save => self.spawn_save(pin_id),
+            PinAction::RotateRight => self.transform(pin_id, true, image_ops::rotate_right),
+            PinAction::RotateLeft => self.transform(pin_id, true, image_ops::rotate_left),
+            PinAction::FlipH => self.transform(pin_id, false, image_ops::flip_horizontal),
+            PinAction::FlipV => self.transform(pin_id, false, image_ops::flip_vertical),
+        }
+    }
+
+    fn spawn_copy(&self, pin_id: PinId) -> Task<Message> {
+        let image = match self.registry.image(pin_id) {
+            Some(img) => img,
+            None => return Task::none(),
+        };
+        Task::perform(
+            async move {
+                match clipboard::write_clipboard_image(image).await {
+                    Ok(()) => {
+                        tracing::info!(pin_id = %pin_id, "copied to clipboard");
+                        notify::notify(
+                            "Copied to clipboard",
+                            Some("Image is now on the Wayland selection."),
+                            Urgency::Normal,
+                        )
+                        .await;
+                    }
+                    Err(e) => {
+                        tracing::warn!(pin_id = %pin_id, error = %e, "copy failed");
+                        notify::notify("Copy failed", Some(&e.to_string()), Urgency::Critical)
+                            .await;
+                    }
+                }
+            },
+            |()| Message::AsyncDone,
+        )
+    }
+
+    fn spawn_save(&self, pin_id: PinId) -> Task<Message> {
+        let image = match self.registry.image(pin_id) {
+            Some(img) => img,
+            None => return Task::none(),
+        };
+        let cfg = Arc::clone(&self.config);
+        Task::perform(
+            async move {
+                match save::save_pin(image, cfg).await {
+                    Ok(path) => {
+                        tracing::info!(pin_id = %pin_id, path = %path.display(), "saved");
+                        let body = format!("Saved to {}", path.display());
+                        notify::notify("Saved", Some(&body), Urgency::Normal).await;
+                    }
+                    Err(e) => {
+                        tracing::warn!(pin_id = %pin_id, error = %e, "save failed");
+                        notify::notify("Save failed", Some(&e.to_string()), Urgency::Critical)
+                            .await;
+                    }
+                }
+            },
+            |()| Message::AsyncDone,
+        )
+    }
+
+    /// Apply a pure pixel transform, persist it back into the registry,
+    /// rebuild the iced `Handle`, and (for rotations) flip the
+    /// window's tracked aspect and resize.
+    fn transform(
+        &mut self,
+        pin_id: PinId,
+        swap_logical: bool,
+        op: fn(&RgbaImage) -> RgbaImage,
+    ) -> Task<Message> {
+        let src = match self.registry.image(pin_id) {
+            Some(img) => img,
+            None => return Task::none(),
+        };
+        let new_img = Arc::new(op(&src));
+        if !self
+            .registry
+            .replace_image(pin_id, Arc::clone(&new_img), swap_logical)
+        {
+            return Task::none();
+        }
+        // Rebuild the cached Handle so the renderer picks up new pixels
+        // — see comment on `App::handles` for why the Handle id is
+        // stable across redraws otherwise.
+        self.handles.insert(
+            pin_id,
+            Handle::from_rgba(new_img.width(), new_img.height(), new_img.as_raw().clone()),
+        );
+        let window_id = match self.pin_to_window.get(&pin_id) {
+            Some(id) => *id,
+            None => return Task::none(),
+        };
+        if !swap_logical {
+            // Flip: dimensions unchanged, just request a redraw via the
+            // handle swap above.
+            return Task::none();
+        }
+        let state = match self.windows.get_mut(&window_id) {
+            Some(s) => s,
+            None => return Task::none(),
+        };
+        if state.aspect > 0.0 {
+            state.aspect = 1.0 / state.aspect;
+        }
+        let new_size = Size::new(state.last_size.height, state.last_size.width);
+        state.last_size = new_size;
+        window::resize(window_id, new_size)
     }
 
     /// Snap the window back to the image's aspect ratio after the
@@ -298,15 +454,61 @@ impl App {
     }
 }
 
-/// `fn`-pointer event filter for `event::listen_with`. We forward
-/// only the events that drive resize/AR-snap behaviour and discard
-/// the rest. Window-id is supplied by the runtime, so per-window
+/// `fn`-pointer event filter for `event::listen_with`. Forwards the
+/// resize/AR-snap signal plus our six keyboard shortcuts; everything
+/// else is dropped. Window-id is supplied by the runtime, so per-window
 /// state can be looked up in the update loop.
 fn filter_event(event: Event, _status: event::Status, id: window::Id) -> Option<Message> {
     match event {
         Event::Window(window::Event::Resized(size)) => Some(Message::Resized { id, size }),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            ref key, modifiers, ..
+        }) => key_to_action(key, modifiers).map(|action| Message::Action {
+            window_id: id,
+            action,
+        }),
         _ => None,
     }
+}
+
+/// Map a keypress to a [`PinAction`].
+///
+/// Bindings:
+/// - `Ctrl+C` → Copy, `Ctrl+S` → Save (Ctrl required, no Alt).
+/// - `]` / `[` → rotate right / left (no Ctrl, no Alt; Shift ignored).
+/// - `H` / `V` → flip horizontal / vertical (case-insensitive; no
+///   Ctrl, no Alt).
+///
+/// Pin windows have no text input, so plain unmodified letters as
+/// shortcuts won't conflict with anything — see Phase 9 plan.
+fn key_to_action(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<PinAction> {
+    let ch = match key {
+        keyboard::Key::Character(c) => c.as_str(),
+        _ => return None,
+    };
+    let ctrl_only = modifiers.control() && !modifiers.alt();
+    let no_ctrl_alt = !modifiers.control() && !modifiers.alt();
+
+    if ctrl_only {
+        match ch.to_ascii_lowercase().as_str() {
+            "c" => return Some(PinAction::Copy),
+            "s" => return Some(PinAction::Save),
+            _ => {}
+        }
+    }
+    if no_ctrl_alt {
+        match ch {
+            "]" => return Some(PinAction::RotateRight),
+            "[" => return Some(PinAction::RotateLeft),
+            _ => {}
+        }
+        match ch.to_ascii_lowercase().as_str() {
+            "h" => return Some(PinAction::FlipH),
+            "v" => return Some(PinAction::FlipV),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Free `fn` (required by `Subscription::run`) that drains the

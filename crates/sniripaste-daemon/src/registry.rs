@@ -157,6 +157,38 @@ impl PinRegistry {
         guard.get(&id).map(|e| Arc::clone(&e.image))
     }
 
+    /// Replace a pin's image in place. Used by the keyboard-driven
+    /// transforms (rotate / flip) so subsequent operations compose
+    /// against the latest pixels rather than the original capture.
+    ///
+    /// `swap_logical` controls the logical-size book-keeping:
+    /// - `true` for 90°/270° rotations — the window's expected aspect
+    ///   ratio inverts, so width/height swap.
+    /// - `false` for flips — pixel content changes but dimensions
+    ///   don't.
+    ///
+    /// Returns `true` if the pin existed and was updated, `false`
+    /// otherwise (caller can decide whether that is a warning or
+    /// silent miss).
+    #[allow(dead_code)] // used by the GUI thread
+    pub fn replace_image(&self, id: PinId, image: Arc<RgbaImage>, swap_logical: bool) -> bool {
+        let mut guard = match self.pins.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let entry = match guard.get_mut(&id) {
+            Some(e) => e,
+            None => return false,
+        };
+        entry.width = image.width();
+        entry.height = image.height();
+        if swap_logical {
+            std::mem::swap(&mut entry.logical_width, &mut entry.logical_height);
+        }
+        entry.image = image;
+        true
+    }
+
     /// Logical (compositor-units) size the pin window should open at.
     /// Returns `None` if the pin is not registered.
     #[allow(dead_code)] // used by the GUI thread
@@ -238,6 +270,34 @@ mod tests {
         let r = PinRegistry::new();
         let id = r.insert(fixture(1393, 220), None, 0);
         assert_eq!(r.logical_size(id), Some((1393, 220)));
+    }
+
+    #[test]
+    fn replace_image_swaps_logical_when_requested() {
+        let r = PinRegistry::new();
+        let id = r.insert(fixture(800, 600), Some((400, 300)), 0);
+        let rotated = Arc::new(RgbaImage::from_pixel(600, 800, image::Rgba([0, 0, 0, 255])));
+        assert!(r.replace_image(id, rotated, true));
+        assert_eq!(r.logical_size(id), Some((300, 400)));
+        let img = r.image(id).expect("image present");
+        assert_eq!(img.width(), 600);
+        assert_eq!(img.height(), 800);
+    }
+
+    #[test]
+    fn replace_image_keeps_logical_when_not_requested() {
+        let r = PinRegistry::new();
+        let id = r.insert(fixture(800, 600), Some((400, 300)), 0);
+        let flipped = Arc::new(RgbaImage::from_pixel(800, 600, image::Rgba([0, 0, 0, 255])));
+        assert!(r.replace_image(id, flipped, false));
+        assert_eq!(r.logical_size(id), Some((400, 300)));
+    }
+
+    #[test]
+    fn replace_image_unknown_id_is_miss() {
+        let r = PinRegistry::new();
+        let new_img = Arc::new(RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255])));
+        assert!(!r.replace_image(PinId::new(99), new_img, false));
     }
 
     #[test]
