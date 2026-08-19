@@ -23,12 +23,11 @@
 
 o.window("^sniripaste-pin$", {
   -- A pin is an overlay; it must never join the tiling layout.
+  -- Floating (as opposed to Hyprland-`pin`ned) is also what makes pins
+  -- per-workspace: a pin opens on whichever workspace was active when
+  -- you captured, and stays there when you switch away. Every
+  -- workspace keeps its own set of pins.
   float = true,
-
-  -- `pin` keeps the window above tiled windows and carries it across
-  -- workspace switches. This replaces Niri's floating-layer placement,
-  -- and unlike Niri it also survives a focused fullscreen window.
-  pin = true,
 
   -- Omarchy tags every window `default-opacity` and renders it at
   -- "0.985 0.96". A pin *is* a screenshot — translucency would blend
@@ -43,6 +42,13 @@ o.window("^sniripaste-pin$", {
   -- `decoration.rounding` in ~/.config/hypr/looknfeel.lua.
   rounding = 0,
 })
+
+-- Optional: make *every* pin follow you across workspaces instead of
+-- staying on the one it was captured on. Hyprland's `pin` also keeps a
+-- window visible over a focused fullscreen window, which plain floating
+-- does not -- that is the trade-off for per-workspace pins.
+--
+-- o.window("^sniripaste-pin$", { pin = true })
 
 -- Optional: anchor new pins to the top-right corner instead of letting
 -- Hyprland place them, so a burst of captures doesn't stack on itself.
@@ -81,6 +87,16 @@ o.bind("SUPER + SHIFT + S", "Pin a screen region", "sniripaste capture")
 --
 -- hl.unbind("SUPER + SHIFT + X")
 -- o.bind("SUPER + SHIFT + X", "Close every pin", "sniripaste close-all")
+
+-- Optional: promote just the focused pin to follow you across
+-- workspaces, leaving the rest per-workspace. SUPER+ALT+P is unbound in
+-- stock Omarchy. This toggles, so the same key sends it back.
+--
+-- Omarchy's SUPER+O ("Pop window out") is NOT a substitute: it toggles
+-- tiling and resizes the window to 1300x900, which destroys the pin's
+-- size and aspect ratio.
+--
+-- o.bind("SUPER + ALT + P", "Pin/unpin across workspaces", hl.dsp.window.pin())
 
 --------------------------------------------------------------------
 -- Daemon

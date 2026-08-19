@@ -15,7 +15,8 @@ Reference a diagram while writing code. Compare two designs side-by-side. Keep a
 - **Region capture** — drag-to-select via `slurp`, pin the result.
 - **Clipboard pin** — pin whatever image is on your clipboard.
 - **Multi-pin** — as many floating windows as you want, each independently closeable.
-- **Stays out of the way** — pins live in the compositor's floating layer; on Hyprland they're also pinned, so they follow you across workspaces and stay visible over fullscreen windows.
+- **Stays out of the way** — pins live in the compositor's floating layer, above your tiled windows.
+- **Per-workspace** — a pin opens on the workspace you captured from and stays there, so each workspace keeps its own set of pins.
 - **Keyboard actions on a focused pin** — copy to clipboard, save to disk, rotate, flip.
 - **Zero-config daemon** — auto-spawns on first use, or run it as a systemd user service.
 
@@ -87,15 +88,16 @@ echo 'require("hypr.sniripaste")' >> ~/.config/hypr/hyprland.lua
 hyprctl reload; and hyprctl configerrors
 ```
 
-The snippet floats and pins every `sniripaste-pin` window, forces it opaque
-(Omarchy renders all windows at `0.985 0.96` by default — a screenshot must
-not blend with what's underneath), and binds capture to **Super+Shift+S**.
-That key ships bound to the Google Maps web app, so the snippet unbinds it
-first; Google Maps is still one `Super+Space` away.
+The snippet floats every `sniripaste-pin` window, forces it opaque (Omarchy
+renders all windows at `0.985 0.96` by default — a screenshot must not blend
+with what's underneath), and binds capture to **Super+Shift+S**. That key ships
+bound to the Google Maps web app, so the snippet unbinds it first; Google Maps
+is still one `Super+Space` away.
 
 See [`contrib/omarchy/sniripaste.lua`](contrib/omarchy/sniripaste.lua) for the
 commented-out extras: clipboard and close-all binds, corner anchoring,
-borderless pins, and opening pins without stealing focus.
+borderless pins, opening pins without stealing focus, and making pins follow
+you across workspaces instead of staying put.
 
 ### Wire it into Niri
 
@@ -154,8 +156,13 @@ also work on any other wlroots compositor implementing `zwlr_screencopy_v1`.
 
 **Known limitations:**
 - Pins on scaled monitors render at physical-pixel size.
-- On Niri, pins hide behind focused fullscreen windows — intentional in Niri's
-  floating-layer design. Hyprland's `pin` rule does not have this problem.
+- Pins hide behind focused fullscreen windows — intentional in Niri's
+  floating-layer design, and true of any plain floating window on Hyprland.
+  On Hyprland you can trade this away: the `pin = true` rule keeps pins over
+  fullscreen windows, but then they follow you across workspaces instead of
+  staying on the one they were captured from.
+- `sniripaste list` and `close-all` are global — they span every workspace,
+  even though the pins themselves are per-workspace.
 
 ## License
 
