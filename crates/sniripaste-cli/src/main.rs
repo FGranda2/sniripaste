@@ -29,7 +29,7 @@ const SPAWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
 #[command(
     name = "sniripaste",
     version,
-    about = "Snipaste-style screen pinning for the Niri Wayland compositor"
+    about = "Snipaste-style screen pinning for wlroots-style Wayland compositors (Niri, Hyprland/Omarchy)"
 )]
 struct Cli {
     /// Override the daemon socket path. Defaults to

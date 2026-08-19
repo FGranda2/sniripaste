@@ -1,8 +1,9 @@
 //! Desktop notification helper.
 //!
-//! Shells out to `notify-send` (libnotify CLI). On Niri the user's
-//! notification daemon — typically `mako` or `dunst` — picks it up and
-//! renders the toast. We fire-and-forget: a missing or failing
+//! Shells out to `notify-send` (libnotify CLI). Whatever the session
+//! runs as its notification daemon — `mako` or `dunst` under Niri, the
+//! Omarchy shell under Hyprland — picks it up and renders the toast.
+//! We fire-and-forget: a missing or failing
 //! `notify-send` must never block the daemon or surface an error to the
 //! IPC client. Failures log at `warn` and are swallowed.
 //!

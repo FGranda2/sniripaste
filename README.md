@@ -1,6 +1,6 @@
 # Sniripaste
 
-**Pin a screenshot to your screen.** A [Snipaste](https://www.snipaste.com/)-style screen pinning tool for the [Niri](https://github.com/niri-wm/niri) Wayland compositor.
+**Pin a screenshot to your screen.** A [Snipaste](https://www.snipaste.com/)-style screen pinning tool for wlroots-style Wayland compositors — [Niri](https://github.com/niri-wm/niri) and [Hyprland](https://hypr.land/) / [Omarchy](https://omarchy.org/).
 
 Press a hotkey, drag a region, and the captured pixels stay floating on top while you work.
 
@@ -15,7 +15,7 @@ Reference a diagram while writing code. Compare two designs side-by-side. Keep a
 - **Region capture** — drag-to-select via `slurp`, pin the result.
 - **Clipboard pin** — pin whatever image is on your clipboard.
 - **Multi-pin** — as many floating windows as you want, each independently closeable.
-- **Stays out of the way** — pins live in Niri's floating layer.
+- **Stays out of the way** — pins live in the compositor's floating layer; on Hyprland they're also pinned, so they follow you across workspaces and stay visible over fullscreen windows.
 - **Keyboard actions on a focused pin** — copy to clipboard, save to disk, rotate, flip.
 - **Zero-config daemon** — auto-spawns on first use, or run it as a systemd user service.
 
@@ -56,16 +56,55 @@ The `{timestamp}` token expands to local time as `YYYYMMDD-HHMMSS`.
 
 ## Install
 
-Requires Rust stable, an active Niri session, and `slurp` + `wl-clipboard`. `libnotify` (for `notify-send`) is optional but recommended — without it, copy/save still work but produce no desktop toast.
+Requires Rust stable, a Wayland session on a compositor that implements
+`zwlr_screencopy_v1`, and `slurp` + `wl-clipboard`. `libnotify` (for
+`notify-send`) is optional but recommended — without it, copy/save still work
+but produce no desktop toast.
+
+### Build
 
 ```fish
-sudo pacman -S slurp wl-clipboard libnotify
 cargo build --workspace --release
 install -Dm755 target/release/sniripaste        ~/.local/bin/sniripaste
 install -Dm755 target/release/sniripaste-daemon ~/.local/bin/sniripaste-daemon
 ```
 
-Append [`contrib/niri-config-snippet.kdl`](contrib/niri-config-snippet.kdl) to `~/.config/niri/config.kdl` — Niri reloads it automatically.
+### Wire it into Omarchy (Hyprland)
+
+Omarchy already ships `slurp`, `wl-clipboard`, and `libnotify`; you only need
+the Rust toolchain:
+
+```fish
+omarchy pkg add rust
+```
+
+Omarchy configures Hyprland in Lua, and user files load after Omarchy's
+defaults — so drop the snippet in as its own module and require it last:
+
+```fish
+install -Dm644 contrib/omarchy/sniripaste.lua ~/.config/hypr/sniripaste.lua
+echo 'require("hypr.sniripaste")' >> ~/.config/hypr/hyprland.lua
+hyprctl reload; and hyprctl configerrors
+```
+
+The snippet floats and pins every `sniripaste-pin` window, forces it opaque
+(Omarchy renders all windows at `0.985 0.96` by default — a screenshot must
+not blend with what's underneath), and binds capture to **Super+Shift+S**.
+That key ships bound to the Google Maps web app, so the snippet unbinds it
+first; Google Maps is still one `Super+Space` away.
+
+See [`contrib/omarchy/sniripaste.lua`](contrib/omarchy/sniripaste.lua) for the
+commented-out extras: clipboard and close-all binds, corner anchoring,
+borderless pins, and opening pins without stealing focus.
+
+### Wire it into Niri
+
+```fish
+sudo pacman -S slurp wl-clipboard libnotify
+```
+
+Append [`contrib/niri/config-snippet.kdl`](contrib/niri/config-snippet.kdl) to
+`~/.config/niri/config.kdl` — Niri reloads it automatically.
 
 Press **Mod+Shift+S**, drag, and a pin appears.
 
@@ -88,6 +127,10 @@ systemctl --user restart sniripaste-daemon.service
 ```
 Logs: `journalctl --user -f -u sniripaste-daemon.service`
 
+On Omarchy the equivalent is `o.launch_on_start("sniripaste-daemon")` in the
+Lua snippet, which scopes the daemon under uwsm like everything else in the
+session. Pick one, not both.
+
 </details>
 
 <details>
@@ -95,19 +138,24 @@ Logs: `journalctl --user -f -u sniripaste-daemon.service`
 
 - `SNIRIPASTE_SOCKET` — override the daemon socket path.
 - `SNIRIPASTE_SAVE_DIR` — write every capture to `<dir>/pin-<id>.png`.
+- `SNIRIPASTE_SLURP_ARGS` — replace the default `slurp` argument list.
 - `RUST_LOG` — daemon verbosity (default `info`).
 
 </details>
 
 ## Status
 
-MVP. Capture, clipboard pin, multi-window rendering, and IPC all work end-to-end on Niri. Should also work on any wlroots compositor implementing `zwlr_screencopy_v1`, though only Niri is tested.
+MVP. Capture, clipboard pin, multi-window rendering, and IPC all work
+end-to-end on Niri and on Hyprland (Omarchy). Nothing in the binaries is
+compositor-specific — everything that is lives in `contrib/` — so it should
+also work on any other wlroots compositor implementing `zwlr_screencopy_v1`.
 
 **Not yet:** annotations, OCR, color picker, packaging.
 
 **Known limitations:**
 - Pins on scaled monitors render at physical-pixel size.
-- Pins hide behind focused fullscreen windows — intentional in Niri's floating-layer design.
+- On Niri, pins hide behind focused fullscreen windows — intentional in Niri's
+  floating-layer design. Hyprland's `pin` rule does not have this problem.
 
 ## License
 

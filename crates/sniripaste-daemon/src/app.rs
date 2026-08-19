@@ -86,8 +86,9 @@ pub enum Message {
     AsyncDone,
 }
 
-/// Wayland `app-id` set on every pin window. The Niri floating-window
-/// rule will match this string.
+/// Wayland `app-id` set on every pin window. Compositor rules match on
+/// this string: Niri's `match app-id=`, Hyprland's `class`. See
+/// `contrib/niri/config-snippet.kdl` and `contrib/omarchy/sniripaste.lua`.
 pub const PIN_APP_ID: &str = "sniripaste-pin";
 
 /// Global, set-exactly-once slot for the IPC→GUI receiver. See
